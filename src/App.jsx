@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import './App.css'
-import { generateStudyPlan, recommendTopics } from './planner.js'
+import { calculateRecoveryCapacity, generateRecoveryPlan, generateStudyPlan, recommendTopics } from './planner.js'
+import { buildPerformanceIntelligence, getTopicAttentionReasons } from './performance.js'
 
 const SUBJECTS_KEY = 'studypilot.subjects.v1'
 const SESSIONS_KEY = 'studypilot.sessions.v1'
@@ -99,25 +100,38 @@ function App() {
   const [sessionHistory, setSessionHistory] = useState(readSessions)
   const [settings, setSettings] = useState(readSettings)
   const [settingsDraft, setSettingsDraft] = useState(settings)
+  const [availableMinutes, setAvailableMinutes] = useState(() => Math.min(120, readSettings().dailyStudyGoalMinutes))
   const [settingsMessage, setSettingsMessage] = useState('')
   const [pendingDataAction, setPendingDataAction] = useState('')
-  const [availableMinutes, setAvailableMinutes] = useState(120)
-  const [planIds, setPlanIds] = useState(() => readSessions().filter(item => ['planned', 'in progress'].includes(item.status)).map(item => item.id))
-  const [hasGeneratedPlan, setHasGeneratedPlan] = useState(() => readSessions().some(item => ['planned', 'in progress'].includes(item.status)))
+  const [planIds, setPlanIds] = useState(() => readSessions().filter(item => ['planned', 'in progress', 'skipped'].includes(item.status)).map(item => item.id))
+  const [hasGeneratedPlan, setHasGeneratedPlan] = useState(() => readSessions().some(item => ['planned', 'in progress', 'skipped'].includes(item.status)))
   const [selectedSubject, setSelectedSubject] = useState(null)
   const [showForm, setShowForm] = useState(false)
   const [subjectName, setSubjectName] = useState('')
   const [examDate, setExamDate] = useState('')
+  const [rescueSubjectId, setRescueSubjectId] = useState('')
+  const [rescueResult, setRescueResult] = useState(null)
   const [topicDifficulty, setTopicDifficulty] = useState('Medium')
   const [topicDuration, setTopicDuration] = useState('30')
   const [topicMastery, setTopicMastery] = useState('0')
   const [topicDone, setTopicDone] = useState(false)
-  const nav = [['Dashboard', 'grid'], ['My subjects', 'book'], ['Study planner', 'calendar'], ['Progress', 'chart']]
+  const [sessionToComplete, setSessionToComplete] = useState(null)
+  const [completionMastery, setCompletionMastery] = useState(0)
+  const [actualMinutes, setActualMinutes] = useState(1)
+  const [markTopicComplete, setMarkTopicComplete] = useState(false)
+  const [coachSubjectId, setCoachSubjectId] = useState('')
+  const [coachTopicName, setCoachTopicName] = useState('')
+  const [coachGuide, setCoachGuide] = useState(null)
+  const [coachError, setCoachError] = useState('')
+  const [coachLoading, setCoachLoading] = useState(false)
+  const nav = [['Dashboard', 'grid'], ['My subjects', 'book'], ['Study planner', 'calendar'], ['Study Coach', 'spark'], ['Progress', 'chart']]
   const recommendations = useMemo(() => recommendTopics(subjects), [subjects])
+  const coachSubject = subjects.find(subject => String(subject.id) === coachSubjectId) || subjects[0]
+  const coachTopic = coachSubject?.topics.find(topic => topic.name === coachTopicName) || coachSubject?.topics[0]
   const progressData = useMemo(() => {
     const allTopics = subjects.flatMap(subject => (subject.topics || []).map(topic => ({ ...topic, subjectId: subject.id, subjectName: subject.name, color: subject.color, exam: subject.exam })))
     const completedSessions = sessionHistory.filter(session => session.status === 'completed')
-    const totalStudyMinutes = completedSessions.reduce((total, session) => total + Math.max(0, Number(session.duration) || 0), 0)
+    const totalStudyMinutes = completedSessions.reduce((total, session) => total + Math.max(0, Number(session.actualDuration) || 0), 0)
     const today = new Date()
     today.setHours(0, 0, 0, 0)
     const activity = Array.from({ length: 7 }, (_, index) => {
@@ -128,7 +142,7 @@ function App() {
       const minutes = completedSessions.reduce((total, session) => {
         const completedAt = parseDate(session.completedAt)
         return completedAt && completedAt >= date && completedAt < nextDate
-          ? total + Math.max(0, Number(session.duration) || 0)
+          ? total + Math.max(0, Number(session.actualDuration) || 0)
           : total
       }, 0)
       return { date, minutes, label: date.toLocaleDateString('en-US', { weekday: 'short' }), fullLabel: date.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }) }
@@ -139,16 +153,8 @@ function App() {
       return { ...subject, mastery, topicCount: topics.length, completedCount: topics.filter(topic => topic.done).length }
     })
     const now = new Date()
-    const attentionTopics = allTopics.map(topic => {
-      const lastStudied = parseDate(topic.lastStudiedAt)
-      const daysSinceStudy = lastStudied ? Math.floor((now - lastStudied) / 86400000) : null
-      const reasons = []
-      if ((Number(topic.mastery) || 0) < 60) reasons.push('Low mastery')
-      if (topic.difficulty === 'Hard') reasons.push('Hard topic')
-      if (daysSinceStudy === null) reasons.push('Not studied yet')
-      else if (daysSinceStudy >= 14) reasons.push(`Not studied in ${daysSinceStudy} days`)
-      return { ...topic, reasons }
-    }).filter(topic => topic.reasons.length)
+    const attentionTopics = allTopics.map(topic => ({ ...topic, reasons: getTopicAttentionReasons(topic, now) }))
+      .filter(topic => topic.reasons.length)
     const upcomingExams = subjects.map(subject => ({ ...subject, examDate: parseDate(subject.exam) }))
       .filter(subject => subject.examDate && subject.examDate >= today && subject.exam !== 'Not set')
       .sort((a, b) => a.examDate - b.examDate)
@@ -163,10 +169,19 @@ function App() {
       averageMastery: allTopics.length ? Math.round(allTopics.reduce((sum, topic) => sum + (Number(topic.mastery) || 0), 0) / allTopics.length) : 0,
     }
   }, [subjects, sessionHistory])
+  const performanceIntelligence = useMemo(() => buildPerformanceIntelligence({
+    allTopics: progressData.allTopics,
+    subjectsProgress: progressData.subjectsProgress,
+    sessionHistory,
+    attentionTopics: progressData.attentionTopics,
+    recommendations,
+  }), [progressData, sessionHistory, recommendations])
   const activityMax = Math.max(1, ...progressData.activity.map(day => day.minutes))
-  const strongestSubject = progressData.subjectsProgress.filter(subject => subject.topicCount).sort((a, b) => b.mastery - a.mastery)[0]
-  const lowestTopic = [...progressData.allTopics].sort((a, b) => (Number(a.mastery) || 0) - (Number(b.mastery) || 0))[0]
   const weekMinutes = progressData.activity.reduce((sum, day) => sum + day.minutes, 0)
+  const rescueSubjects = subjects.filter(subject => {
+    const days = calculateRecoveryCapacity(subject.exam, settings.dailyStudyGoalMinutes, availableMinutes).daysRemaining
+    return days !== null && days >= 0
+  })
   const currentPlan = planIds.map(id => sessionHistory.find(item => item.id === id)).filter(Boolean).map(session => {
     const subject = subjects.find(item => item.id === session.subjectId)
     const topic = subject?.topics[session.topicIndex]
@@ -200,28 +215,126 @@ function App() {
     try { localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessionHistory)) } catch { /* Storage may be unavailable in private browsing. */ }
   }, [sessionHistory])
 
+  const generateCoachGuide = async event => {
+    event.preventDefault()
+    if (!coachSubject || !coachTopic) {
+      setCoachError('Add a subject and at least one topic in My Subjects to use the Study Coach.')
+      return
+    }
+    setCoachLoading(true)
+    setCoachError('')
+    setCoachGuide(null)
+    try {
+      const response = await fetch('/api/study-coach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject: coachSubject.name,
+          topic: coachTopic.name,
+          difficulty: coachTopic.difficulty,
+          mastery: coachTopic.mastery,
+          completed: coachTopic.done,
+          subjectProgress: coachSubject.progress,
+          examDate: coachSubject.exam,
+        }),
+      })
+      let result
+      try { result = await response.json() } catch {
+        throw new Error(response.status === 404
+          ? 'The Study Coach API is unavailable. Run this project with Vercel CLI or open its Vercel deployment.'
+          : 'The Study Coach returned an unreadable response. Please try again.')
+      }
+      if (!response.ok) throw new Error(result.error || 'Could not generate a study guide. Please try again.')
+      setCoachGuide(result)
+    } catch (error) {
+      setCoachError(error.message || 'Could not connect to the Study Coach. Check that the dev server is running and try again.')
+    } finally {
+      setCoachLoading(false)
+    }
+  }
+
   const updateSession = (id, status) => {
-    const now = new Date().toISOString()
-    setSessionHistory(items => items.map(item => item.id === id ? { ...item, status, ...(status === 'in progress' ? { startedAt: now } : {}), ...(status === 'completed' ? { completedAt: now } : {}) } : item))
     if (status === 'completed') {
       const session = sessionHistory.find(item => item.id === id)
-      if (session) updateSubject(session.subjectId, topics => topics.map((topic, index) => index === session.topicIndex ? { ...topic, lastStudiedAt: now } : topic))
+      if (session) openCompletion(session)
+      return
     }
+    const now = new Date().toISOString()
+    setSessionHistory(items => items.map(item => item.id === id ? { ...item, status, ...(status === 'in progress' ? { startedAt: now } : {}), ...(status === 'skipped' ? { skippedAt: now } : {}) } : item))
+    if (status === 'skipped') {
+      const session = sessionHistory.find(item => item.id === id)
+      if (session) updateSubject(session.subjectId, topics => topics.map((topic, index) => index === session.topicIndex ? { ...topic, lastSkippedAt: now } : topic))
+    }
+  }
+  const openCompletion = session => {
+    const topic = subjects.find(item => item.id === session.subjectId)?.topics[session.topicIndex]
+    const elapsed = session.startedAt ? Math.floor((new Date().getTime() - new Date(session.startedAt).getTime()) / 60000) : 0
+    setCompletionMastery(Math.max(0, Math.min(100, Number(topic?.mastery) || 0)))
+    setActualMinutes(Math.max(1, elapsed || Number(session.duration) || 1))
+    setMarkTopicComplete(Boolean(topic?.done))
+    setSessionToComplete(session)
+  }
+  const completeSession = event => {
+    event.preventDefault()
+    if (!sessionToComplete) return
+    const now = new Date().toISOString()
+    const session = sessionToComplete
+    const mastery = Math.max(0, Math.min(100, Number(completionMastery) || 0))
+    setSessionHistory(items => items.map(item => item.id === session.id
+      ? { ...item, status: 'completed', completedAt: now, actualDuration: Math.max(1, Number(actualMinutes) || 1) }
+      : item))
+    updateSubject(session.subjectId, topics => topics.map((topic, index) => index === session.topicIndex
+      ? { ...topic, mastery, done: markTopicComplete, lastStudiedAt: now }
+      : topic))
+    setSessionToComplete(null)
   }
   const makePlan = () => {
     setHasGeneratedPlan(true)
-    const generated = generateStudyPlan(recommendations, availableMinutes)
     const now = new Date().toISOString()
+    const activePlanSessions = sessionHistory.filter(item => planIds.includes(item.id) && ['planned', 'in progress', 'skipped'].includes(item.status))
+    const unfinishedKeys = new Set(activePlanSessions.map(item => `${item.subjectId}-${item.topicIndex}`))
+    const newlyMissedKeys = new Set(activePlanSessions.filter(item => ['planned', 'in progress'].includes(item.status)).map(item => `${item.subjectId}-${item.topicIndex}`))
+    const updatedSubjects = subjects.map(subject => ({
+      ...subject,
+      topics: subject.topics.map((topic, index) => newlyMissedKeys.has(`${subject.id}-${index}`) ? { ...topic, lastSkippedAt: now } : topic),
+    }))
+    const freshRecommendations = recommendTopics(updatedSubjects)
+    const prioritizedRecommendations = [
+      ...freshRecommendations.filter(topic => unfinishedKeys.has(`${topic.subjectId}-${topic.topicIndex}`)),
+      ...freshRecommendations.filter(topic => !unfinishedKeys.has(`${topic.subjectId}-${topic.topicIndex}`)),
+    ]
+    const dailyAvailableMinutes = Math.min(availableMinutes, settings.dailyStudyGoalMinutes)
+    const generated = generateStudyPlan(prioritizedRecommendations, dailyAvailableMinutes)
     const newSessions = generated.sessions.map(topic => ({ id: `${Date.now()}-${topic.subjectId}-${topic.topicIndex}-${Math.random().toString(36).slice(2, 7)}`, subjectId: topic.subjectId, topicIndex: topic.topicIndex, duration: topic.duration, priority: topic.score >= 65 ? 'High' : topic.score >= 40 ? 'Medium' : 'Low', reasons: topic.reasons, status: 'planned', createdAt: now }))
-    setSessionHistory(items => [...items.map(item => planIds.includes(item.id) && item.status === 'planned' ? { ...item, status: 'replaced' } : item), ...newSessions])
+    setSubjects(updatedSubjects)
+    setSessionHistory(items => [...items.map(item => planIds.includes(item.id) && ['planned', 'in progress'].includes(item.status) ? { ...item, status: 'skipped', skippedAt: now } : item), ...newSessions])
     setPlanIds(newSessions.map(item => item.id))
+  }
+  const makeRescuePlan = () => {
+    const subject = subjects.find(item => String(item.id) === String(rescueSubjectId))
+    if (!subject) return
+    const capacity = calculateRecoveryCapacity(subject.exam, settings.dailyStudyGoalMinutes, availableMinutes)
+    const relevantSessions = sessionHistory.filter(item => item.subjectId === subject.id && ['planned', 'in progress', 'skipped'].includes(item.status))
+    const unfinished = new Set(relevantSessions.map(item => item.topicIndex))
+    const newlyMissed = new Set(relevantSessions.filter(item => ['planned', 'in progress'].includes(item.status)).map(item => item.topicIndex))
+    const updatedSubjects = subjects.map(item => item.id !== subject.id ? item : { ...item, topics: item.topics.map((topic, index) => newlyMissed.has(index) ? { ...topic, lastSkippedAt: new Date().toISOString() } : topic) })
+    const ranked = recommendTopics(updatedSubjects).filter(topic => topic.subjectId === subject.id && (!topic.done || Number(topic.mastery || 0) < 60))
+      .map(topic => unfinished.has(topic.topicIndex) ? { ...topic, reasons: [...topic.reasons, 'Unfinished session carried forward'] } : topic)
+      .sort((a, b) => Number(unfinished.has(b.topicIndex)) - Number(unfinished.has(a.topicIndex)) || b.score - a.score)
+    const result = generateRecoveryPlan(subject, ranked, capacity.availableMinutes)
+    const now = new Date().toISOString()
+    const newSessions = result.sessions.map(topic => ({ id: `${Date.now()}-${topic.subjectId}-${topic.topicIndex}-${Math.random().toString(36).slice(2, 7)}`, subjectId: topic.subjectId, topicIndex: topic.topicIndex, duration: topic.duration, priority: topic.score >= 65 ? 'High' : topic.score >= 40 ? 'Medium' : 'Low', reasons: topic.reasons, status: 'planned', createdAt: now }))
+    setSessionHistory(items => [...items.map(item => relevantSessions.some(active => active.id === item.id) && ['planned', 'in progress'].includes(item.status) ? { ...item, status: 'skipped', skippedAt: now } : item), ...newSessions])
+    setSubjects(updatedSubjects)
+    setPlanIds(newSessions.map(item => item.id))
+    setRescueResult({ ...result, ...capacity, subjectName: subject.name, exam: subject.exam, generatedAt: now })
   }
   const updateSubject = (subjectId, updateTopics) => {
     const subject = subjects.find(item => item.id === subjectId)
     if (!subject) return
     const topics = updateTopics(subject.topics)
     const progress = topics.length
-      ? Math.round(topics.reduce((total, topic) => total + Number(topic.mastery), 0) / topics.length)
+      ? Math.round(topics.reduce((total, topic) => total + (topic.done ? Math.max(100, Number(topic.mastery) || 0) : Number(topic.mastery) || 0), 0) / topics.length)
       : 0
     const updated = { ...subject, topics, progress }
     setSubjects(current => current.map(item => item.id === subjectId ? updated : item))
@@ -264,6 +377,7 @@ function App() {
     }
     setSettings(updated)
     setSettingsDraft(updated)
+    setAvailableMinutes(current => Math.min(current, updated.dailyStudyGoalMinutes))
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated))
       setSettingsMessage('Settings saved.')
@@ -298,9 +412,28 @@ function App() {
     setPendingDataAction('')
   }
   return <div className="app-shell">
-    <aside className="sidebar"><a className="brand" href="#home" aria-label="StudyPilot home"><span className="brand-mark"><Icon name="spark" size={20}/></span><span>study<span className="brand-light">pilot</span><small>STUDY SMARTER. STAY AHEAD.</small></span></a><div className="nav-label">WORKSPACE</div><nav aria-label="Workspace navigation">{nav.map(([label, icon]) => <button aria-label={label} key={label} className={`nav-item ${active === label ? 'active' : ''}`} onClick={() => { setActive(label); setSelectedSubject(null) }}><Icon name={icon}/><span>{label}</span>{active === label && <i/>}</button>)}</nav><div className="sidebar-bottom"><button className={`nav-item ${active === 'Settings' ? 'active' : ''}`} onClick={openSettings}><Icon name="settings"/><span>Settings</span></button><div className="profile"><div className="avatar">{getInitials(settings.studentName)}</div><div><strong>{settings.studentName || 'Student'}</strong><span>{settings.course || 'Student account'}</span></div><span className="dots">...</span></div></div></aside>
-    <main className="main-area"><header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>{selectedSubject?.name || active}</strong></div><div className="topbar-right"><span className="today-date">Tuesday, November 24</span><button className="icon-button" aria-label="Notifications"><span className="notification-dot"/>o</button><div className="top-avatar">{getInitials(settings.studentName)}</div></div></header>
-      {active === 'Progress' ? <div className="content progress-content">
+    <aside className="sidebar"><a className="brand" href="#home" aria-label="StudyPilot home"><span className="brand-mark"><Icon name="spark" size={20}/></span><span>study<span className="brand-light">pilot</span><small>STUDY SMARTER. STAY AHEAD.</small></span></a><div className="nav-label">WORKSPACE</div><nav aria-label="Workspace navigation">{nav.map(([label, icon]) => <button aria-label={label} title={label} key={label} className={`nav-item ${active === label ? 'active' : ''}`} onClick={() => { setActive(label); setSelectedSubject(null) }}><Icon name={icon}/><span>{label}</span>{active === label && <i/>}</button>)}</nav><div className="sidebar-bottom"><button aria-label="Settings" title="Settings" className={`nav-item ${active === 'Settings' ? 'active' : ''}`} onClick={openSettings}><Icon name="settings"/><span>Settings</span></button><div className="profile"><div className="avatar">{getInitials(settings.studentName)}</div><div><strong>{settings.studentName || 'Student'}</strong><span>{settings.course || 'Student account'}</span></div><span className="dots">...</span></div></div></aside>
+    <main className="main-area"><header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>{selectedSubject?.name || active}</strong></div><div className="topbar-right"><span className="today-date">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</span><button className="icon-button" aria-label="Notifications"><span className="notification-dot"/>o</button><div className="top-avatar">{getInitials(settings.studentName)}</div></div></header>
+      {active === 'Study Coach' ? <div className="content coach-content">
+        <section className="subjects-title-row coach-title"><div><div className="eyebrow">YOUR PERSONAL LEARNING GUIDE</div><h1>AI Study Coach</h1><p className="subheading">Get a clear explanation, a quick review, and practice for any topic.</p></div><span className="coach-badge"><Icon name="spark" size={15}/> Powered by OpenAI</span></section>
+        <form className="panel coach-picker" onSubmit={generateCoachGuide}>
+          <div className="coach-picker-heading"><div><h2>Choose what you’re studying</h2><p>Your mastery and subject details help tailor the guide.</p></div></div>
+          <div className="coach-fields">
+            <label className="settings-field">Subject<select value={coachSubject ? String(coachSubject.id) : ''} onChange={event => { const nextSubject = subjects.find(subject => String(subject.id) === event.target.value); setCoachSubjectId(event.target.value); setCoachTopicName(nextSubject?.topics[0]?.name || ''); setCoachGuide(null); setCoachError('') }} required disabled={!subjects.length}><option value="" disabled>Select a subject</option>{subjects.map(subject => <option key={subject.id} value={subject.id}>{subject.name}</option>)}</select></label>
+            <label className="settings-field">Topic<select value={coachTopic?.name || ''} onChange={event => { setCoachTopicName(event.target.value); setCoachGuide(null); setCoachError('') }} required disabled={!coachSubject?.topics.length}><option value="" disabled>Select a topic</option>{coachSubject?.topics.map((topic, index) => <option key={`${topic.name}-${index}`} value={topic.name}>{topic.name}</option>)}</select></label>
+            <button className="primary-button coach-generate" type="submit" disabled={coachLoading || !coachTopic}>{coachLoading ? 'Creating your guide…' : 'Generate study guide'} {!coachLoading && <Icon name="arrow" size={16}/>}</button>
+          </div>
+          {!subjects.length && <p className="coach-empty">Add a subject and some topics to your study library to get started.</p>}
+          {subjects.length > 0 && !coachSubject?.topics.length && <p className="coach-empty">This subject has no topics yet. Add a topic in My Subjects to create a guide.</p>}
+          {coachError && <p className="coach-error" role="alert">{coachError}</p>}
+        </form>
+        {coachLoading && <section className="panel coach-loading" role="status"><span className="coach-loader"/><div><strong>Building your study guide</strong><p>The coach is preparing an explanation and five practice questions.</p></div></section>}
+        {coachGuide && <div className="coach-guide">
+          <section className="panel coach-section"><div className="coach-section-heading"><span className="coach-section-number">01</span><div><span className="eyebrow">START WITH THE BASICS</span><h2>{coachTopic?.name}</h2><p>{coachSubject?.name} · {coachTopic?.difficulty} · {coachTopic?.mastery}% mastery</p></div></div><p className="coach-prose">{coachGuide.explanation}</p></section>
+          <section className="panel coach-section coach-summary"><div className="coach-section-heading"><span className="coach-section-number">02</span><div><span className="eyebrow">QUICK REVISION</span><h2>Remember the key ideas</h2></div></div><p className="coach-prose">{coachGuide.summary}</p></section>
+          <section className="panel coach-section coach-questions"><div className="coach-section-heading"><span className="coach-section-number">03</span><div><span className="eyebrow">CHECK YOUR UNDERSTANDING</span><h2>Practice questions</h2><p>Try each one before revealing its answer.</p></div></div><div className="coach-question-list">{coachGuide.questions.map((item, index) => <article className="coach-question" key={`${index}-${item.question}`}><h3><span>{String(index + 1).padStart(2, '0')}</span>{item.question}</h3><details><summary>Show answer</summary><p>{item.answer}</p></details></article>)}</div></section>
+        </div>}
+      </div> : active === 'Progress' ? <div className="content progress-content">
         <section className="subjects-title-row progress-title"><div><div className="eyebrow">YOUR LEARNING AT A GLANCE</div><h1>Progress</h1><p className="subheading">See what you’ve learned and where to focus next.</p></div><span className="progress-period">Last 7 days</span></section>
         <section className="progress-stats" aria-label="Overall study statistics">
           <article className="progress-stat"><span>Total subjects</span><strong>{subjects.length}</strong><small>In your study library</small></article>
@@ -325,24 +458,28 @@ function App() {
             {progressData.attentionTopics.length ? <div className="attention-list">{progressData.attentionTopics.slice(0, 8).map((topic, index) => <article className="attention-item" key={`${topic.subjectId}-${topic.name}-${index}`}><div><strong>{topic.name}</strong><span>{topic.subjectName} · {Number(topic.mastery) || 0}% mastery</span></div><div className="attention-reasons">{topic.reasons.map(reason => <small key={reason}>{reason}</small>)}</div></article>)}</div> : <p className="progress-empty">No topics need attention based on your current mastery, difficulty, and study dates.</p>}
             {progressData.upcomingExams.length > 0 && <div className="upcoming-exams"><h4>Upcoming exams</h4>{progressData.upcomingExams.slice(0, 3).map(subject => <div className="upcoming-exam" key={subject.id}><span>{subject.name}</span><strong>{subject.examDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</strong></div>)}</div>}
           </section>
-          <section className="panel insights-panel"><div className="panel-heading"><div><h3>Learning insights</h3><p>Small signals from your study data.</p></div><span className="insight-spark"><Icon name="spark" size={16}/></span></div>
-            <div className="insight-list">
-              {strongestSubject && <article className="insight-item"><span className="insight-mark">↗</span><p><strong>{strongestSubject.name} is your strongest subject</strong><small>Average mastery across {strongestSubject.topicCount} {strongestSubject.topicCount === 1 ? 'topic' : 'topics'} is {strongestSubject.mastery}%.</small></p></article>}
-              {lowestTopic && <article className="insight-item"><span className="insight-mark warm">◔</span><p><strong>{lowestTopic.name} could use a review</strong><small>It currently has the lowest mastery at {Number(lowestTopic.mastery) || 0}%.</small></p></article>}
-              {weekMinutes > 0 && <article className="insight-item"><span className="insight-mark green">✓</span><p><strong>You studied {formatStudyTime(weekMinutes)} this week</strong><small>Across {progressData.activity.filter(day => day.minutes > 0).length} active {progressData.activity.filter(day => day.minutes > 0).length === 1 ? 'day' : 'days'} in the last seven days.</small></p></article>}
-              {!strongestSubject && !lowestTopic && weekMinutes === 0 && <p className="progress-empty">Add topics or complete study sessions to see insights based on your progress.</p>}
+          <section className="panel insights-panel performance-panel"><div className="panel-heading"><div><h3>Performance Intelligence</h3><p>Clear signals from your topics and study sessions.</p></div><span className="insight-spark"><Icon name="spark" size={16}/></span></div>
+            <div className="performance-next"><h4>Next study recommendation</h4>{performanceIntelligence.nextTopic ? <><p><strong>{performanceIntelligence.nextTopic.name}</strong><small>{performanceIntelligence.nextTopic.subjectName}</small></p><div className="performance-reason">Why: {performanceIntelligence.nextReason}</div><button className="text-link" onClick={() => setActive('Study planner')}>Open Study Planner <Icon name="arrow" size={14}/></button></> : <p className="performance-empty">{progressData.allTopics.length ? 'No unfinished or low-mastery topics need a next session.' : 'Add a subject and topic to get a next-study recommendation.'}</p>}</div>
+            <div className="performance-metrics">
+              <article><span>Study consistency</span><strong>{performanceIntelligence.consistencyPercent === null ? 'Not enough sessions yet' : `${performanceIntelligence.consistencyPercent}% completion`}</strong><small>{performanceIntelligence.consistencyPercent === null ? `${performanceIntelligence.activeSessionCount} planned or in-progress; outcomes appear after sessions finish` : `${performanceIntelligence.completedSessionCount} completed and ${performanceIntelligence.skippedSessionCount} skipped; ${performanceIntelligence.activeSessionCount} still planned`}</small></article>
+              <article><span>Planned vs actual time</span><strong>{formatStudyTime(performanceIntelligence.completedPlannedMinutes)} planned · {formatStudyTime(performanceIntelligence.completedActualMinutes)} actual</strong><small>{performanceIntelligence.activePlannedMinutes ? `${formatStudyTime(performanceIntelligence.activePlannedMinutes)} more in active sessions` : performanceIntelligence.completedSessionCount ? 'Based on completed sessions' : 'Complete a session to compare planned and actual time'}</small></article>
             </div>
+            <div className="performance-attention"><h4>Subjects needing attention</h4>{performanceIntelligence.attentionSubjects.length ? performanceIntelligence.attentionSubjects.slice(0, 3).map(subject => <p key={subject.id}><strong>{subject.name}</strong><small>{subject.mastery}% average mastery across {subject.topicCount} {subject.topicCount === 1 ? 'topic' : 'topics'}</small></p>) : <p className="performance-empty">{subjects.length ? 'No subject averages are below 60%.' : 'Add a subject and topics to see areas needing attention.'}</p>}</div>
           </section>
         </div>
       </div> : active === 'Study planner' ? <div className="content planner-content">
         <section className="subjects-title-row planner-title"><div><div className="eyebrow">YOUR ADAPTIVE STUDY PLAN</div><h1>Study planner</h1><p className="subheading">A focused plan from your topics, progress, and exam dates.</p></div><span className="planner-badge"><Icon name="spark" size={15}/> Rule-based recommendations</span></section>
-        <section className="planner-control panel"><div><h2>How much time do you have?</h2><p>Choose a study window and we’ll fit full topic sessions into it.</p></div><div className="planner-controls"><label htmlFor="available-time">Available time</label><select id="available-time" value={availableMinutes} onChange={event => setAvailableMinutes(Number(event.target.value))}><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">1 hour</option><option value="90">1 hour 30 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option><option value="240">4 hours</option></select><button className="primary-button" onClick={makePlan}>Generate plan <Icon name="arrow" size={16}/></button></div></section>
-        <section className="planner-summary"><div><span>AVAILABLE</span><strong>{availableMinutes} min</strong></div><div><span>PLANNED</span><strong>{currentPlan.reduce((sum, item) => sum + item.duration, 0)} min</strong></div><div><span>COMPLETED SESSIONS</span><strong>{sessionHistory.filter(item => item.status === 'completed').length}</strong></div></section>
+        <section className="panel rescue-panel"><div className="panel-heading"><div><h3>Exam Rescue Engine</h3><p>Build a recovery plan from unfinished and lower-mastery topics before an upcoming exam.</p></div></div><div className="rescue-controls"><label htmlFor="rescue-exam">Exam to rescue</label><select id="rescue-exam" value={rescueSubjectId} onChange={event => { setRescueSubjectId(event.target.value); setRescueResult(null) }}><option value="">Choose an upcoming exam</option>{rescueSubjects.map(subject => <option key={subject.id} value={subject.id}>{subject.name} · {subject.exam}</option>)}</select><button className="primary-button" disabled={!rescueSubjectId || !rescueSubjects.length} onClick={makeRescuePlan}>Build recovery plan <Icon name="arrow" size={16}/></button></div>
+          {!rescueSubjects.length && <p className="rescue-empty" role="status">Rescue planning needs an upcoming exam date. Add or update one in My Subjects to continue. <button className="text-link" onClick={() => { setActive('My subjects'); setSelectedSubject(null) }}>Go to My Subjects <Icon name="arrow" size={14}/></button></p>}
+          {rescueResult && <div className="rescue-results" role="status"><div className="rescue-metrics"><div><span>DAYS REMAINING</span><strong>{rescueResult.daysRemaining}</strong></div><div><span>AVAILABLE STUDY TIME</span><strong>{rescueResult.availableMinutes} min</strong></div><div><span>ESTIMATED TIME NEEDED</span><strong>{rescueResult.requiredMinutes} min</strong></div></div><p className="rescue-assumption">Capacity assumes today’s selected study time, then your daily goal on each remaining day.</p><p className={rescueResult.insufficientTime ? 'rescue-warning' : 'rescue-message'}>{rescueResult.topics.length === 0 ? 'No weak or unfinished topics need a recovery session.' : rescueResult.insufficientTime ? `Time is short: ${rescueResult.requiredMinutes - rescueResult.availableMinutes} more minutes are needed for all identified topics. This plan prioritizes what fits; it cannot guarantee full preparation.` : 'The identified topics fit within the estimated capacity. Keep checking in and regenerate if a session is missed.'}</p><div className="rescue-topic-columns"><div><h4>Highest-priority topics</h4>{rescueResult.topics.length ? rescueResult.topics.slice(0, 5).map(topic => <p key={`${topic.subjectId}-${topic.topicIndex}`}>{topic.name} <small>{Math.round(topic.score)} score · {topic.duration} min</small></p>) : <p><small>No topics need rescue.</small></p>}</div><div><h4>Could not fit</h4>{rescueResult.notIncluded.length ? rescueResult.notIncluded.map(topic => <p key={`${topic.subjectId}-${topic.topicIndex}`}>{topic.name} <small>{topic.reason}</small></p>) : <p><small>{rescueResult.topics.length ? 'All identified topics are in the generated plan.' : 'No topics remain.'}</small></p>}</div></div></div>}
+        </section>
+        <section className="planner-control panel"><div><h2>How much time do you have?</h2><p>Choose a study window and we’ll fit full topic sessions into it, within your daily goal of {settings.dailyStudyGoalMinutes} minutes.</p></div><div className="planner-controls"><label htmlFor="available-time">Available time</label><select id="available-time" value={availableMinutes} onChange={event => setAvailableMinutes(Number(event.target.value))}>{[30, 45, 60, 90, 120, 180, 240].filter(minutes => minutes <= settings.dailyStudyGoalMinutes).map(minutes => <option key={minutes} value={minutes}>{minutes < 60 ? `${minutes} minutes` : minutes % 60 ? `${Math.floor(minutes / 60)} hour ${minutes % 60} minutes` : `${minutes / 60} hour${minutes === 60 ? '' : 's'}`}</option>)}</select><button className="primary-button" onClick={makePlan}>Generate plan <Icon name="arrow" size={16}/></button></div></section>
+        <section className="planner-summary"><div><span>AVAILABLE</span><strong>{Math.min(availableMinutes, settings.dailyStudyGoalMinutes)} min</strong></div><div><span>PLANNED</span><strong>{currentPlan.reduce((sum, item) => sum + item.duration, 0)} min</strong></div><div><span>COMPLETED SESSIONS</span><strong>{sessionHistory.filter(item => item.status === 'completed').length}</strong></div></section>
         <div className="planner-columns"><section className="panel planner-plan"><div className="panel-heading"><div><h3>Prioritized sessions</h3><p>{currentPlan.length ? 'Work through these in priority order.' : 'Generate a plan to see your sessions here.'}</p></div><button className="text-link" onClick={makePlan}>Regenerate <Icon name="arrow" size={15}/></button></div>
-          {currentPlan.length ? <div className="planner-session-list">{currentPlan.map((session, index) => <article className={`planner-session ${session.status}`} key={session.id}><div className="planner-order">{String(index + 1).padStart(2, '0')}</div><div className="planner-session-main"><div className="planner-session-top"><span className="planner-subject">{session.subjectName}</span><span className={`priority-pill ${session.priority.toLowerCase()}`}>{session.priority} priority</span></div><h4>{session.topicName}</h4><div className="planner-session-meta"><span>{session.duration} min</span><span>{session.status === 'in progress' ? 'In progress' : session.status === 'completed' ? 'Completed' : session.status === 'skipped' ? 'Skipped' : 'Ready'}</span></div><div className="planner-reasons">{session.reasons.map(reason => <span key={reason}>{reason}</span>)}</div></div><div className="planner-actions">{session.status === 'planned' ? <><button className="small-action" onClick={() => updateSession(session.id, 'in progress')}>Start</button><button className="planner-skip" onClick={() => updateSession(session.id, 'skipped')}>Skip</button></> : session.status === 'in progress' ? <><button className="small-action" onClick={() => updateSession(session.id, 'completed')}>Complete</button><button className="planner-skip" onClick={() => updateSession(session.id, 'skipped')}>Skip</button></> : null}</div></article>)}</div> : <div className="planner-empty"><span className="planner-empty-icon"><Icon name="calendar" size={21}/></span><strong>Your next study block starts here</strong><p>Pick your available time, then generate a plan from the topics in My Subjects.</p></div>}
+          {currentPlan.length ? <div className="planner-session-list">{currentPlan.map((session, index) => <article className={`planner-session ${session.status}`} key={session.id}><div className="planner-order">{String(index + 1).padStart(2, '0')}</div><div className="planner-session-main"><div className="planner-session-top"><span className="planner-subject">{session.subjectName}</span><span className={`priority-pill ${session.priority.toLowerCase()}`}>{session.priority} priority</span></div><h4>{session.topicName}</h4><div className="planner-session-meta"><span>{session.duration} min planned{session.status === 'completed' && ` · ${Number(session.actualDuration) || 0} min actual`}</span><span>{session.status === 'in progress' ? 'In progress' : session.status === 'completed' ? 'Completed' : session.status === 'skipped' ? 'Skipped' : 'Ready'}</span></div><div className="planner-reasons">{session.reasons.map(reason => <span key={reason}>{reason}</span>)}</div></div><div className="planner-actions">{session.status === 'planned' ? <><button className="small-action" onClick={() => updateSession(session.id, 'in progress')}>Start</button><button className="planner-skip" onClick={() => updateSession(session.id, 'skipped')}>Skip</button></> : session.status === 'in progress' ? <><button className="small-action" onClick={() => openCompletion(session)}>Complete</button><button className="planner-skip" onClick={() => updateSession(session.id, 'skipped')}>Skip</button></> : null}</div></article>)}</div> : <div className="planner-empty"><span className="planner-empty-icon"><Icon name="calendar" size={21}/></span><strong>Your next study block starts here</strong><p>Pick your available time, then generate a plan from the topics in My Subjects.</p></div>}
         </section><aside className="planner-side"><section className="panel recommendation-guide"><div className="panel-heading"><div><h3>Why these topics?</h3><p>Recommendations use your current data.</p></div></div><div className="guide-item"><b>1</b><span><strong>Exam urgency</strong><small>Closer exams get more weight.</small></span></div><div className="guide-item"><b>2</b><span><strong>Mastery and revision</strong><small>Lower mastery and older study dates rise in priority.</small></span></div><div className="guide-item"><b>3</b><span><strong>Difficulty</strong><small>Hard topics get a small boost, but difficulty stays secondary.</small></span></div></section>
           <section className="panel fit-panel"><div className="panel-heading"><div><h3>Time fit</h3><p>Sessions are kept at their estimated length.</p></div></div><p>A topic only goes into the plan when its full estimated duration fits in the time left. Longer topics are listed below so you can choose a longer block.</p></section></aside></div>
-        {hasGeneratedPlan && (() => { const plannedTopicKeys = new Set(currentPlan.map(item => `${item.subjectId}-${item.topicIndex}`)); const fit = generateStudyPlan(recommendations.filter(item => !plannedTopicKeys.has(`${item.subjectId}-${item.topicIndex}`)), Math.max(0, availableMinutes - currentPlan.reduce((sum, item) => sum + item.duration, 0))); return fit.notIncluded.length ? <section className="panel not-included"><h3>Topics that need more time</h3><p>These topics did not fit in the remaining study window.</p>{fit.notIncluded.slice(0, 4).map(topic => <div key={`${topic.subjectId}-${topic.topicIndex}`}><span><strong>{topic.name}</strong><small>{topic.subjectName}</small></span><b>{topic.reason}</b></div>)}</section> : null })()}
+        {hasGeneratedPlan && (() => { const plannedTopicKeys = new Set(currentPlan.map(item => `${item.subjectId}-${item.topicIndex}`)); const fit = generateStudyPlan(recommendations.filter(item => !plannedTopicKeys.has(`${item.subjectId}-${item.topicIndex}`)), Math.max(0, Math.min(availableMinutes, settings.dailyStudyGoalMinutes) - currentPlan.reduce((sum, item) => sum + item.duration, 0))); return fit.notIncluded.length ? <section className="panel not-included"><h3>Topics that need more time</h3><p>These topics did not fit in the remaining study window.</p>{fit.notIncluded.slice(0, 4).map(topic => <div key={`${topic.subjectId}-${topic.topicIndex}`}><span><strong>{topic.name}</strong><small>{topic.subjectName}</small></span><b>{topic.reason}</b></div>)}</section> : null })()}
         <section className="planner-history"><div className="panel-heading"><div><h3>Recent session history</h3><p>Your study activity is saved on this device.</p></div></div>{historyItems.map(item => <div className="history-row" key={item.id}><span className={`history-dot ${item.status}`}/><strong>{item.topicName}</strong><span>{item.subjectName}</span><b>{item.status === 'completed' ? 'Completed' : 'Skipped'}</b></div>)}{historyItems.length === 0 && <p className="empty-topics">Completed and skipped sessions will appear here.</p>}</section>
       </div> : active === 'My subjects' ? <div className="content subjects-content">
         {selectedSubject ? <>
@@ -413,12 +550,13 @@ function App() {
             {upcomingExams.length ? <div className="dashboard-list">{upcomingExams.map(subject => <article className="dashboard-exam-row" key={subject.id}><span className={`exam-urgency ${subject.daysUntil <= 3 ? 'urgent' : subject.daysUntil <= 7 ? 'soon' : ''}`}>{subject.daysUntil === 0 ? 'Today' : subject.daysUntil === 1 ? 'Tomorrow' : `${subject.daysUntil} days`}</span><div className="dashboard-row-copy"><strong>{subject.name}</strong><small>{formatExamDate(subject.exam)}</small></div></article>)}</div> : <p className="dashboard-empty-copy">No upcoming exams with a valid date. Add an exam date in My Subjects to see it here.</p>}
           </section>
           <section className="panel dashboard-activity-panel"><div className="panel-heading"><div><h3>Recent activity</h3><p>Your latest completed study sessions</p></div><span className="activity-key"><i/> Completed</span></div>
-            {recentActivity.length ? <div className="dashboard-list">{recentActivity.map(session => <article className="dashboard-activity-row" key={session.id}><span className="dashboard-dot completed"/><div className="dashboard-row-copy"><strong>{session.topicName}</strong><small>{session.subjectName} · {formatStudyTime(Number(session.duration) || 0)}</small></div><time dateTime={session.completedDate.toISOString()}>{session.completedDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</time></article>)}</div> : <p className="dashboard-empty-copy">Completed sessions with a recorded date will show up here.</p>}
+            {recentActivity.length ? <div className="dashboard-list">{recentActivity.map(session => <article className="dashboard-activity-row" key={session.id}><span className="dashboard-dot completed"/><div className="dashboard-row-copy"><strong>{session.topicName}</strong><small>{session.subjectName} · {formatStudyTime(Number(session.actualDuration) || 0)} actual</small></div><time dateTime={session.completedDate.toISOString()}>{session.completedDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</time></article>)}</div> : <p className="dashboard-empty-copy">Completed sessions with a recorded date will show up here.</p>}
           </section>
         </div>
         <footer>Small steps, steady progress.</footer>
       </div>}
     </main>
+    {sessionToComplete && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSessionToComplete(null) }}><section className="subject-modal" role="dialog" aria-modal="true" aria-labelledby="session-complete-title"><button type="button" className="modal-close" aria-label="Close completion form" onClick={() => setSessionToComplete(null)}>&times;</button><div className="eyebrow">SESSION CHECK-IN</div><h2 id="session-complete-title">How did your study go?</h2><p>Record your actual time and update mastery to guide your next study plan.</p><form onSubmit={completeSession}><label>Mastery after this session ({completionMastery}%)<input type="range" min="0" max="100" value={completionMastery} onChange={event => setCompletionMastery(Number(event.target.value))}/></label><label>Actual study time (minutes)<input type="number" min="1" max="1440" value={actualMinutes} onChange={event => setActualMinutes(event.target.value)} required/></label><label className="topic-complete-field"><input type="checkbox" checked={markTopicComplete} onChange={event => setMarkTopicComplete(event.target.checked)}/> Mark this topic as completed</label><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setSessionToComplete(null)}>Cancel</button><button type="submit" className="primary-button">Save session</button></div></form></section></div>}
     {pendingDataAction && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setPendingDataAction('') }}><section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="data-confirm-title"><div className="settings-panel-icon caution">!</div><h2 id="data-confirm-title">{pendingDataAction === 'reset-progress' ? 'Reset your study progress?' : 'Clear all StudyPilot data?'}</h2>{pendingDataAction === 'reset-progress' ? <><p>This will reset every topic to 0% mastery, mark it incomplete, clear its last studied date, and remove all planned, in-progress, completed, and skipped sessions and tracked plans.</p><p>Your subjects, topic names, exam dates, difficulty, durations, profile, and study preferences will stay saved.</p></> : <><p>This will remove all subjects, topics, exams, session history, tracked plans, profile details, and study preferences from this device.</p><p>Your library will stay empty after refresh. Default preferences will be used if you return to Settings.</p></>}<div className="confirm-actions"><button type="button" className="secondary-button" onClick={() => setPendingDataAction('')}>Cancel</button><button type="button" className="danger-confirm-button" onClick={confirmDataAction}>{pendingDataAction === 'reset-progress' ? 'Reset progress' : 'Clear all data'}</button></div></section></div>}
     {showForm && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeForm() }}><section className="subject-modal" role="dialog" aria-modal="true" aria-labelledby="subject-form-title"><button className="modal-close" aria-label="Close form" onClick={closeForm}>&times;</button><div className="eyebrow">BUILD YOUR STUDY LIBRARY</div><h2 id="subject-form-title">{selectedSubject ? `Add a topic to ${selectedSubject.name}` : "Add a subject"}</h2><p>{selectedSubject ? "Set a few details to make this topic part of your study plan." : "Start with a subject name and exam date. You can add topics next."}</p><form onSubmit={addSubject}><label>{selectedSubject ? "Topic name" : "Subject name"}<input autoFocus value={subjectName} onChange={event => setSubjectName(event.target.value)} placeholder={selectedSubject ? "e.g. Cell Biology" : "e.g. Biology"} required/></label>{selectedSubject ? <div className="topic-form-grid"><label>Difficulty<select value={topicDifficulty} onChange={event => setTopicDifficulty(event.target.value)}><option>Easy</option><option>Medium</option><option>Hard</option></select></label><label>Study duration (minutes)<input type="number" min="5" max="300" step="5" value={topicDuration} onChange={event => setTopicDuration(event.target.value)} required/></label><label>Mastery (%)<input type="number" min="0" max="100" value={topicMastery} onChange={event => setTopicMastery(event.target.value)} required/></label><label className="topic-complete-field"><input type="checkbox" checked={topicDone} onChange={event => setTopicDone(event.target.checked)}/> Mark as completed</label></div> : <label>Exam date <span className="optional-label">Optional</span><input type="date" value={examDate} onChange={event => setExamDate(event.target.value)}/></label>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={closeForm}>Cancel</button><button type="submit" className="primary-button">{selectedSubject ? "Add topic" : "Add subject"}</button></div></form></section></div>}
   </div>
