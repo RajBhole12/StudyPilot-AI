@@ -176,6 +176,42 @@ test('builds an exam rescue plan from an upcoming subject and displays capacity 
   expect(savedSessions.filter(item => item.status === 'completed')).toHaveLength(1)
 })
 
+test('reloads only the current plan and keeps skipped regeneration history out of planned minutes', async ({ page }) => {
+  await page.addInitScript(() => {
+    const subject = { id: 1, name: 'Biology', color: 'blue', exam: 'Not set', progress: 0, topics: [
+      { name: 'Cell Structure', difficulty: 'Medium', duration: 30, mastery: 40, done: false },
+      { name: 'Cell Division', difficulty: 'Easy', duration: 30, mastery: 50, done: false },
+    ] }
+    const history = Array.from({ length: 40 }, (_, index) => ({
+      id: `old-${index}`, subjectId: 1, topicIndex: index % 2, duration: 30,
+      status: 'skipped', skippedAt: '2026-12-20T12:00:00.000Z',
+    }))
+    history.push(
+      { id: 'done', subjectId: 1, topicIndex: 0, duration: 30, actualDuration: 25, status: 'completed' },
+      { id: 'current-1', subjectId: 1, topicIndex: 0, duration: 30, priority: 'Medium', reasons: ['Not studied yet'], status: 'planned' },
+      { id: 'current-2', subjectId: 1, topicIndex: 1, duration: 30, priority: 'Medium', reasons: ['Not studied yet'], status: 'planned' },
+    )
+    localStorage.setItem('studypilot.subjects.v1', JSON.stringify([subject]))
+    localStorage.setItem('studypilot.sessions.v1', JSON.stringify(history))
+    localStorage.setItem('studypilot.settings.v1', JSON.stringify({ studentName: '', course: '', dailyStudyGoalMinutes: 90 }))
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Study planner', exact: true }).click()
+  await expect(page.locator('.planner-session')).toHaveCount(2)
+  await expect(page.locator('.planner-summary')).toContainText('PLANNED60 min')
+  await expect(page.locator('.planner-summary')).toContainText('COMPLETED SESSIONS1')
+
+  await page.getByLabel('Available time').selectOption('60')
+  await page.getByRole('button', { name: 'Generate plan' }).click()
+  await expect(page.locator('.planner-session')).toHaveCount(2)
+  await expect(page.locator('.planner-summary')).toContainText('PLANNED60 min')
+  const visibleTopics = await page.locator('.planner-session h4').allTextContents()
+  expect(new Set(visibleTopics).size).toBe(visibleTopics.length)
+  const savedHistory = await page.evaluate(() => JSON.parse(localStorage.getItem('studypilot.sessions.v1')))
+  expect(savedHistory.filter(item => item.status === 'completed')).toHaveLength(1)
+  expect(savedHistory.filter(item => item.id.startsWith('old-'))).toHaveLength(40)
+})
+
 test('handles exams today and tomorrow and omits missing or past exams', async ({ page }) => {
   await page.addInitScript(() => {
     const dateString = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
