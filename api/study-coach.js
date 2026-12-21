@@ -21,6 +21,19 @@ const responseSchema = {
 
 const MAX_REQUEST_BODY_BYTES = 16_000
 
+function createOfflineGuide(subject, topic, context) {
+  const explanation = `${topic} is a topic in ${subject}. Start by identifying its main purpose, the ideas or steps it depends on, and how those ideas connect. Break the topic into smaller parts, then use a concrete example to explain each part in your own words. ${context.difficulty} difficulty and ${context.mastery}% mastery suggest reviewing the parts that still feel unclear.`
+  const summary = `Revision checklist for ${topic}: define the key terms; outline the main ideas or steps in order; connect each idea to an example; recall the explanation without notes; then revisit any part you could not explain clearly.`
+  const questions = [
+    { question: `What is the main purpose of ${topic}?`, answer: `Describe what ${topic} helps explain or accomplish in ${subject}.` },
+    { question: `Name two important ideas or steps involved in ${topic}.`, answer: 'Use the key terms or stages from your class notes and explain how they relate.' },
+    { question: `Give an example that shows how ${topic} works.`, answer: `Choose a specific example from ${subject} and connect it to one of the main ideas in ${topic}.` },
+    { question: `How does ${topic} connect to another idea in ${subject}?`, answer: `Explain one cause, effect, shared feature, or dependency between ${topic} and the related idea.` },
+    { question: `What is one common misunderstanding about ${topic}, and how would you correct it?`, answer: `State the misunderstanding, then use a definition, step, or example to explain the accurate idea.` },
+  ]
+  return { explanation, summary, questions, source: 'offline' }
+}
+
 class RequestBodyTooLargeError extends Error {}
 
 async function readRequestBody(request) {
@@ -65,9 +78,6 @@ async function handleStudyCoach(request) {
   }
 
   const apiKey = process.env.OPENAI_API_KEY
-  if (!apiKey) {
-    return jsonResponse({ error: 'OPENAI_API_KEY is not configured. Add it in your Vercel project environment variables and redeploy.' }, 503)
-  }
 
   let body
   try {
@@ -95,6 +105,8 @@ async function handleStudyCoach(request) {
     subjectProgress: Number.isFinite(Number(body.subjectProgress)) ? Math.max(0, Math.min(100, Number(body.subjectProgress))) : 0,
     examDate: typeof body.examDate === 'string' ? body.examDate.slice(0, 40) : 'Not set',
   }
+
+  if (!apiKey) return jsonResponse(createOfflineGuide(subject, topic, context))
 
   try {
     const upstream = await fetch('https://api.openai.com/v1/responses', {
@@ -127,7 +139,7 @@ async function handleStudyCoach(request) {
     if (typeof guide.explanation !== 'string' || typeof guide.summary !== 'string' || !validQuestions) {
       return jsonResponse({ error: 'The Study Coach returned an incomplete guide. Please try again.' }, 502)
     }
-    return jsonResponse(guide)
+    return jsonResponse({ ...guide, source: 'openai' })
   } catch (error) {
     if (error.name === 'TimeoutError') return jsonResponse({ error: 'The Study Coach took too long to respond. Please try again.' }, 504)
     return jsonResponse({ error: 'Could not reach the OpenAI service. Check the connection and try again.' }, 502)

@@ -81,6 +81,18 @@ test('shows the loading state until the mocked API response arrives', async ({ p
   await expect(page.getByText(guide.explanation)).toBeVisible()
 })
 
+test('labels an offline generated guide clearly', async ({ page }) => {
+  await page.route('**/api/study-coach', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ ...guide, source: 'offline' }),
+  }))
+  await openCoach(page)
+  await page.getByRole('button', { name: 'Generate study guide' }).click()
+  await expect(page.getByText('Offline guide · not AI-generated')).toBeVisible()
+  await expect(page.getByText(guide.explanation)).toBeVisible()
+})
+
 test('shows the API error state without losing the coach screen', async ({ page }) => {
   await page.route('**/api/study-coach', route => route.fulfill({
     status: 429,

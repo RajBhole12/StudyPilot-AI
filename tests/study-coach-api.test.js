@@ -60,9 +60,34 @@ test('keeps valid Study Coach requests working after bounded stream reading', as
       })
       const response = await studyCoach.fetch(request)
       assert.equal(response.status, 200)
-      assert.deepEqual(await response.json(), guide)
+      assert.deepEqual(await response.json(), { ...guide, source: 'openai' })
     } finally {
       globalThis.fetch = previousFetch
     }
   })
+})
+
+test('creates a labeled offline guide when the API key is not configured', async () => {
+  const previous = process.env.OPENAI_API_KEY
+  const previousFetch = globalThis.fetch
+  delete process.env.OPENAI_API_KEY
+  globalThis.fetch = async () => { throw new Error('Offline mode must not call a provider.') }
+  try {
+    const request = new Request('http://localhost/api/study-coach', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subject: 'Biology', topic: 'Cell division', difficulty: 'Medium', mastery: 45 }),
+    })
+    const response = await studyCoach.fetch(request)
+    const guide = await response.json()
+    assert.equal(response.status, 200)
+    assert.equal(guide.source, 'offline')
+    assert.match(guide.explanation, /Cell division/)
+    assert.match(guide.summary, /Revision checklist/)
+    assert.equal(guide.questions.length, 5)
+    assert.ok(guide.questions.every(item => item.question && item.answer))
+  } finally {
+    if (previous === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = previous
+    globalThis.fetch = previousFetch
+  }
 })
