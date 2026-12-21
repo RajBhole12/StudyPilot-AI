@@ -9,12 +9,22 @@ function daysUntil(date, today) {
 
 export function daysUntilExam(date, today = new Date()) {
   if (!date || date === 'Not set') return null
-  const exam = new Date(`${date}T00:00:00`)
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (!match) return null
+  const exam = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  if (exam.getFullYear() !== Number(match[1]) || exam.getMonth() !== Number(match[2]) - 1 || exam.getDate() !== Number(match[3])) return null
   const current = new Date(today)
   if (Number.isNaN(exam.getTime()) || Number.isNaN(current.getTime())) return null
   exam.setHours(0, 0, 0, 0)
   current.setHours(0, 0, 0, 0)
   return Math.round((Date.UTC(exam.getFullYear(), exam.getMonth(), exam.getDate()) - Date.UTC(current.getFullYear(), current.getMonth(), current.getDate())) / 86400000)
+}
+
+export function getUpcomingExamSubjects(subjects, today = new Date()) {
+  return subjects.filter(subject => {
+    const daysRemaining = daysUntilExam(subject.exam, today)
+    return daysRemaining !== null && daysRemaining >= 0
+  })
 }
 
 export function calculateRecoveryCapacity(examDate, dailyGoalMinutes, todayAvailableMinutes, today = new Date()) {

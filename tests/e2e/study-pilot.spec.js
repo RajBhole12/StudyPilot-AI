@@ -244,6 +244,29 @@ test('handles exams today and tomorrow and omits missing or past exams', async (
   await expect(results).toContainText('AVAILABLE STUDY TIME120 min')
 })
 
+test('counts only today and future exams while keeping past exam dates on subject cards', async ({ page }) => {
+  await page.addInitScript(() => {
+    const dateString = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    const today = new Date()
+    today.setHours(12, 0, 0, 0)
+    const offset = days => { const date = new Date(today); date.setDate(date.getDate() + days); return dateString(date) }
+    const topics = []
+    localStorage.setItem('studypilot.subjects.v1', JSON.stringify([
+      { id: 1, name: 'Past exam', color: 'blue', exam: offset(-1), progress: 0, topics },
+      { id: 2, name: 'Exam today', color: 'indigo', exam: offset(0), progress: 0, topics },
+      { id: 3, name: 'Future exam', color: 'purple', exam: offset(2), progress: 0, topics },
+      { id: 4, name: 'No exam', color: 'blue', exam: 'Not set', progress: 0, topics },
+    ]))
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'My subjects', exact: true }).click()
+  const summary = page.locator('.subjects-summary')
+  await expect(summary.locator('div').filter({ hasText: 'UPCOMING EXAMS' })).toContainText('2')
+  await expect(page.locator('.subject-card').filter({ hasText: 'Past exam' }).locator('.exam-pill')).not.toContainText('Not set')
+  await expect(page.locator('.subject-card').filter({ hasText: 'Past exam' }).locator('.exam-pill')).not.toBeEmpty()
+  await expect(page.locator('.subject-card')).toHaveCount(4)
+})
+
 test('shows explainable performance metrics and a next-study reason from saved progress', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('studypilot.subjects.v1', JSON.stringify([{ id: 1, name: 'Biology', color: 'blue', exam: 'Not set', topics: [

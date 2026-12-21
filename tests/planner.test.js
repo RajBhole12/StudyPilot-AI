@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { calculateRecoveryCapacity, daysUntilExam, generateRecoveryPlan, recommendTopics } from '../src/planner.js'
+import { calculateRecoveryCapacity, daysUntilExam, generateRecoveryPlan, getUpcomingExamSubjects, recommendTopics } from '../src/planner.js'
 
 const today = new Date('2026-12-20T12:00:00')
 
@@ -10,6 +10,14 @@ test('counts calendar days to an exam and handles invalid or past dates', () => 
   assert.equal(daysUntilExam('2026-12-19', today), -1)
   assert.equal(daysUntilExam('Not set', today), null)
   assert.equal(daysUntilExam('not-a-date', today), null)
+  assert.equal(daysUntilExam('2026-02-30', today), null)
+  const subjects = [
+    { name: 'Past', exam: '2026-12-19' },
+    { name: 'Today', exam: '2026-12-20' },
+    { name: 'Future', exam: '2026-12-22' },
+    { name: 'Unset', exam: 'Not set' },
+  ]
+  assert.deepEqual(getUpcomingExamSubjects(subjects, today).map(subject => subject.name), ['Today', 'Future'])
 })
 
 test('calculates capacity from today available time and future daily goals', () => {
