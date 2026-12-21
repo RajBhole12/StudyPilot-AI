@@ -6,7 +6,7 @@ test('does not mark completed topics as unstudied while retaining genuine low-ma
   const today = new Date('2026-12-20T12:00:00')
   assert.deepEqual(getTopicAttentionReasons({ done: true, mastery: 90, difficulty: 'Easy' }, today), [])
   assert.deepEqual(getTopicAttentionReasons({ done: true, mastery: 40, difficulty: 'Easy' }, today), ['Low mastery'])
-  assert.deepEqual(getTopicAttentionReasons({ done: false, mastery: 70, difficulty: 'Easy' }, today), ['Not studied yet'])
+  assert.deepEqual(getTopicAttentionReasons({ done: false, mastery: 70, difficulty: 'Easy' }, today), ['No completed study session'])
 })
 
 test('summarizes mastery, session consistency, planned and actual time, attention, and next topic', () => {

@@ -198,6 +198,8 @@ test('reloads only the current plan and keeps skipped regeneration history out o
   await page.goto('/')
   await page.getByRole('button', { name: 'Study planner', exact: true }).click()
   await expect(page.locator('.planner-session')).toHaveCount(2)
+  await expect(page.locator('.planner-session').first()).toContainText('No completed study session')
+  await expect(page.locator('.planner-session').first()).not.toContainText('Not studied yet')
   await expect(page.locator('.planner-summary')).toContainText('PLANNED60 min')
   await expect(page.locator('.planner-summary')).toContainText('COMPLETED SESSIONS1')
 

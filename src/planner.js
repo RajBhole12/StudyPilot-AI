@@ -56,8 +56,9 @@ export function recommendTopics(subjects, today = new Date()) {
     if (untilExam !== null && untilExam >= 0 && untilExam <= 14) reasons.push(`Exam in ${untilExam} day${untilExam === 1 ? '' : 's'}`)
     if (Number(topic.mastery || 0) < 60) reasons.push(`${Number(topic.mastery || 0)}% mastery leaves room to improve`)
     if (sinceStudy !== null && sinceStudy >= 5) reasons.push(`Last studied ${sinceStudy} days ago`)
-    if (sinceStudy === null && !topic.done) reasons.push('Not studied yet')
-    if (sinceSkipped !== null && sinceSkipped <= 7) reasons.push('Previously skipped; bring it forward')
+    const recentlySkipped = sinceSkipped !== null && sinceSkipped <= 7
+    if (sinceStudy === null && !topic.done && !recentlySkipped) reasons.push('No completed study session')
+    if (recentlySkipped) reasons.push('Previously skipped; bring it forward')
     if (topic.difficulty === 'Hard') reasons.push('Hard topic may need extra practice')
     if (topic.done) reasons.push('Completed topics receive lower priority')
     return {

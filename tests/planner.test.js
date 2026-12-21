@@ -36,6 +36,8 @@ test('recently skipped topics gain priority with a visible reason', () => {
   ] }], today)
   assert.equal(topics[0].name, 'Skipped')
   assert.ok(topics[0].reasons.includes('Previously skipped; bring it forward'))
+  assert.ok(!topics[0].reasons.includes('No completed study session'))
+  assert.ok(topics.find(topic => topic.name === 'Fresh').reasons.includes('No completed study session'))
 })
 
 test('recovery plan estimates all weak or unfinished work and reports what does not fit', () => {

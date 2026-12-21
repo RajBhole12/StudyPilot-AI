@@ -6,7 +6,7 @@ export function getTopicAttentionReasons(topic, today = new Date()) {
   const reasons = []
   if ((Number(topic.mastery) || 0) < 60) reasons.push('Low mastery')
   if (topic.difficulty === 'Hard') reasons.push('Hard topic')
-  if (daysSinceStudy === null && !topic.done) reasons.push('Not studied yet')
+  if (daysSinceStudy === null && !topic.done) reasons.push('No completed study session')
   else if (daysSinceStudy !== null && daysSinceStudy >= 14) reasons.push(`Not studied in ${daysSinceStudy} days`)
   return reasons
 }
